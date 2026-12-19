@@ -7,6 +7,7 @@ import type {
   HealthResponse,
   MonitoringCheckRecord,
   MonitoringStatusResponse,
+  PipelineStatusResponse,
   RateLimitInfo,
   RepositoryRecord,
   SecurityScanRecord,
@@ -149,6 +150,11 @@ export const apiClient = {
 
   getWorkflowRunDetails: (runId: string) =>
     request<WorkflowRunDetailsResponse>(`/api/github/workflow-runs/${runId}`),
+
+  getPipelineStatus: (runId?: string) => {
+    const qs = runId ? `?runId=${encodeURIComponent(runId)}` : '';
+    return request<PipelineStatusResponse>(`/api/pipeline/status${qs}`);
+  },
 
   getDeployments: () =>
     request<{ connected: boolean; deployments: DeploymentRecord[] }>('/api/github/deployments'),

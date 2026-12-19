@@ -8,6 +8,7 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { dashboardRouter } from './routes/dashboardRoutes.js';
 import { githubRouter } from './routes/githubRoutes.js';
 import { monitoringRouter } from './routes/monitoringRoutes.js';
+import { pipelineRouter } from './routes/pipelineRoutes.js';
 import { securityRouter } from './routes/securityRoutes.js';
 
 export function createApp() {
@@ -64,6 +65,7 @@ export function createApp() {
 
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/github', githubRouter);
+  app.use('/api/pipeline', pipelineRouter);
   app.use('/api/security', securityRouter);
   app.use('/api/monitoring', monitoringRouter);
 

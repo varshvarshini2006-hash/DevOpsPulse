@@ -180,6 +180,12 @@ export interface DashboardResponse {
     avgWorkflowDurationMs: number | null;
     latestSecurityFindings: number | null;
     securityScansExecuted: number;
+    securityStatus?: PipelineStageStatus;
+    lastSecurityScanAt?: string | null;
+    monitoringStatus?: PipelineStageStatus;
+    overallUptimePercent?: number | null;
+    avgMonitoringLatencyMs?: number | null;
+    lastMonitoringCheckAt?: string | null;
   };
   workflowChart: WorkflowChartPoint[];
   recentActivity: WorkflowRunRecord[];
@@ -222,4 +228,89 @@ export interface GitHubRelease {
   prerelease: boolean;
   published_at: string;
   html_url: string;
+}
+
+export type PipelineStageStatus =
+  | 'success'
+  | 'failed'
+  | 'running'
+  | 'pending'
+  | 'skipped'
+  | 'not_configured';
+
+export interface SecurityStageDetails {
+  status: PipelineStageStatus;
+  lastExecutedAt: string | null;
+  executedCount: number;
+  totalFindings: number;
+  criticalCount: number;
+  highCount: number;
+  mediumCount: number;
+  lowCount: number;
+  scanners: Array<{
+    id: number;
+    scanner: string;
+    target: string;
+    status: string;
+    summary: string;
+    scanTime: string;
+    criticalCount: number;
+    highCount: number;
+    mediumCount: number;
+    lowCount: number;
+    infoCount: number;
+  }>;
+}
+
+export interface MonitoringStageDetails {
+  status: PipelineStageStatus;
+  lastCheckedAt: string | null;
+  totalTargets: number;
+  healthyTargets: number;
+  failedTargets: number;
+  avgLatencyMs: number | null;
+  overallUptimePercent: number | null;
+  intervalMs: number;
+  targets: Array<{
+    id: number;
+    name: string;
+    url: string;
+    type: string;
+    uptimePercent: number | null;
+    avgResponseTimeMs: number | null;
+    totalChecks: number;
+    latestCheck: {
+      httpStatus: number | null;
+      responseTimeMs: number;
+      success: boolean;
+      errorDetails: string | null;
+      checkedAt: string;
+    } | null;
+  }>;
+}
+
+export interface PipelineStageRecord {
+  key: string;
+  label: string;
+  status: PipelineStageStatus;
+  source: 'github-actions' | 'security-scanner' | 'http-monitoring';
+  startedAt: string | null;
+  completedAt: string | null;
+  durationMs: number | null;
+  errorMessage: string | null;
+  matchedJobs: WorkflowJob[];
+  securityDetails?: SecurityStageDetails;
+  monitoringDetails?: MonitoringStageDetails;
+}
+
+export interface PipelineStatusResponse {
+  connected: boolean;
+  repository: RepositoryRecord | null;
+  warning?: string;
+  runs: WorkflowRunRecord[];
+  selectedRun: WorkflowRunDetailsResponse['run'] | null;
+  stages: PipelineStageRecord[];
+  securitySummary: SecurityStageDetails;
+  monitoringSummary: MonitoringStageDetails;
+  generatedAt: string;
 }

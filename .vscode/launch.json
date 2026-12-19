@@ -4,18 +4,31 @@
     {
       "type": "node",
       "request": "launch",
-      "name": "Debug Backend (tsx)",
-      "runtimeExecutable": "npx",
-      "runtimeArgs": ["tsx", "src/index.ts"],
+      "name": "Debug Backend (Node + tsx)",
+      "runtimeExecutable": "node",
+      "program": "${workspaceFolder}/node_modules/tsx/dist/cli.mjs",
+      "args": ["watch", "src/index.ts"],
       "cwd": "${workspaceFolder}/backend",
-      "console": "integratedTerminal"
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
     },
     {
       "type": "chrome",
       "request": "launch",
       "name": "Open DevOpsPulse Frontend (Vite)",
       "url": "http://localhost:5173",
-      "webRoot": "${workspaceFolder}/frontend"
+      "webRoot": "${workspaceFolder}/frontend",
+      "preLaunchTask": "Start Frontend (Vite)"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Launch DevOpsPulse (Full Stack)",
+      "configurations": [
+        "Debug Backend (Node + tsx)",
+        "Open DevOpsPulse Frontend (Vite)"
+      ],
+      "stopAll": true
     }
   ]
 }

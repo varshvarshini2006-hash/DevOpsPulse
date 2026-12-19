@@ -19,7 +19,7 @@ vi.mock('../src/api/client', () => ({
 }));
 
 describe('SecurityPage & MonitoringPage transparency', () => {
-  it('shows Not Executed clearly instead of fake 0 vulnerabilities when Trivy is unavailable', async () => {
+  it('shows Not Configured clearly instead of fake 0 vulnerabilities when Trivy is unavailable', async () => {
     vi.mocked(apiClient.getSecurityScans).mockResolvedValueOnce({
       scans: [
         {
@@ -32,8 +32,8 @@ describe('SecurityPage & MonitoringPage transparency', () => {
           mediumCount: 0,
           lowCount: 0,
           infoCount: 0,
-          status: 'not_executed',
-          summary: 'Trivy scanner was not executed: Trivy CLI is not installed on this host.',
+          status: 'not_configured',
+          summary: 'Trivy is not configured on this host: Trivy CLI is not installed.',
           findings: [],
         },
       ],
@@ -48,7 +48,7 @@ describe('SecurityPage & MonitoringPage transparency', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Scanner Not Executed in This Environment')).toBeInTheDocument();
+      expect(screen.getByText('Scanner Not Configured on Host')).toBeInTheDocument();
     });
   });
 

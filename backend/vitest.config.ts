@@ -5,6 +5,7 @@ export default defineConfig({
     environment: 'node',
     globals: true,
     fileParallelism: false,
+    isolate: false,
     env: {
       DATABASE_URL: 'file:./test.db',
     },

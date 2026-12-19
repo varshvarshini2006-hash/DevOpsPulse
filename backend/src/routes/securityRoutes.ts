@@ -3,10 +3,7 @@ import { z } from 'zod';
 import {
   getSecurityScanReport,
   listSecurityScans,
-  runAllSecurityScans,
-  runGitleaksScan,
-  runNpmAudit,
-  runTrivyScan,
+  runSecurityScansByType,
 } from '../services/securityService.js';
 
 export const securityRouter = Router();
@@ -27,16 +24,7 @@ const scanRequestSchema = z.object({
 securityRouter.post('/scan', async (req, res, next) => {
   try {
     const { scanner } = scanRequestSchema.parse(req.body ?? {});
-    let results;
-    if (scanner === 'npm-audit') {
-      results = [await runNpmAudit()];
-    } else if (scanner === 'trivy') {
-      results = [await runTrivyScan()];
-    } else if (scanner === 'gitleaks') {
-      results = [await runGitleaksScan()];
-    } else {
-      results = await runAllSecurityScans();
-    }
+    const results = await runSecurityScansByType(scanner);
     res.json({ executed: results });
   } catch (err) {
     next(err);

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { WORKSPACE_ROOT } from '../config/env.js';
@@ -7,6 +8,12 @@ import { prisma } from '../database/client.js';
 import { logger } from '../utils/logger.js';
 
 const execFileAsync = promisify(execFile);
+
+let securityScanInProgress = false;
+
+export function isSecurityScanRunning(): boolean {
+  return securityScanInProgress;
+}
 
 export interface SecurityFinding {
   packageName: string;
@@ -34,17 +41,35 @@ function normalizeSeverity(sev: string): 'critical' | 'high' | 'medium' | 'low' 
   return 'info';
 }
 
+function resolveScannerBinary(tool: 'trivy' | 'gitleaks'): string {
+  const envPath =
+    tool === 'trivy' ? process.env.TRIVY_PATH : process.env.GITLEAKS_PATH;
+  if (envPath && fs.existsSync(envPath)) {
+    return envPath;
+  }
+
+  const exeName = process.platform === 'win32' ? `${tool}.exe` : tool;
+  const localToolPath = path.join(os.homedir(), '.devopspulse', 'bin', exeName);
+  if (fs.existsSync(localToolPath)) {
+    return localToolPath;
+  }
+
+  return tool;
+}
+
 async function execCommandSafe(
   command: string,
   args: string[],
-  cwd: string
+  cwd: string,
+  timeoutMs = 120000
 ): Promise<{ stdout: string; stderr: string; exitCode: number; notFound: boolean }> {
+  const isExplicitPath = path.isAbsolute(command) || command.includes(path.sep);
   try {
     const { stdout, stderr } = await execFileAsync(command, args, {
       cwd,
-      timeout: 60000,
+      timeout: timeoutMs,
       maxBuffer: 10 * 1024 * 1024,
-      shell: process.platform === 'win32',
+      shell: process.platform === 'win32' && !isExplicitPath,
     });
     return { stdout, stderr, exitCode: 0, notFound: false };
   } catch (err: unknown) {
@@ -181,7 +206,8 @@ export async function runNpmAudit(cwd = WORKSPACE_ROOT) {
 }
 
 export async function runTrivyScan(cwd = WORKSPACE_ROOT) {
-  const versionCheck = await execCommandSafe('trivy', ['--version'], cwd);
+  const trivyBin = resolveScannerBinary('trivy');
+  const versionCheck = await execCommandSafe(trivyBin, ['--version'], cwd, 15000);
   if (versionCheck.notFound || versionCheck.exitCode !== 0) {
     // Check if a CI-generated trivy report exists in reports/
     const ciReport = path.join(reportsDir(), 'trivy-fs.json');
@@ -193,18 +219,34 @@ export async function runTrivyScan(cwd = WORKSPACE_ROOT) {
       data: {
         scanner: 'trivy',
         target: 'filesystem & dependencies',
-        status: 'not_executed',
+        status: 'not_configured',
         summary:
-          'Trivy scanner was not executed: Trivy CLI is not installed on this host and no CI report (reports/trivy-fs.json) is present.',
+          'Trivy is not configured on this host: Trivy CLI is not installed and no CI report (reports/trivy-fs.json) is present.',
       },
     });
   }
 
   const outFile = path.join(reportsDir(), `trivy-${Date.now()}.json`);
   const scan = await execCommandSafe(
-    'trivy',
-    ['fs', '--quiet', '--format', 'json', '--output', outFile, '.'],
-    cwd
+    trivyBin,
+    [
+      'fs',
+      '--format',
+      'json',
+      '--skip-dirs',
+      'node_modules',
+      '--skip-dirs',
+      'dist',
+      '--skip-dirs',
+      'coverage',
+      '--skip-dirs',
+      'reports',
+      '--output',
+      outFile,
+      '.',
+    ],
+    cwd,
+    180000
   );
 
   if (!fs.existsSync(outFile)) {
@@ -277,7 +319,8 @@ function ingestTrivyReport(reportFile: string) {
 }
 
 export async function runGitleaksScan(cwd = WORKSPACE_ROOT) {
-  const versionCheck = await execCommandSafe('gitleaks', ['version'], cwd);
+  const gitleaksBin = resolveScannerBinary('gitleaks');
+  const versionCheck = await execCommandSafe(gitleaksBin, ['version'], cwd, 15000);
   if (versionCheck.notFound || versionCheck.exitCode !== 0) {
     const ciReport = path.join(reportsDir(), 'gitleaks.json');
     if (fs.existsSync(ciReport)) {
@@ -288,18 +331,19 @@ export async function runGitleaksScan(cwd = WORKSPACE_ROOT) {
       data: {
         scanner: 'gitleaks',
         target: 'git repository & workspace',
-        status: 'not_executed',
+        status: 'not_configured',
         summary:
-          'Gitleaks scanner was not executed: Gitleaks CLI is not installed on this host and no CI report (reports/gitleaks.json) is present.',
+          'Gitleaks is not configured on this host: Gitleaks CLI is not installed and no CI report (reports/gitleaks.json) is present.',
       },
     });
   }
 
   const outFile = path.join(reportsDir(), `gitleaks-${Date.now()}.json`);
   await execCommandSafe(
-    'gitleaks',
+    gitleaksBin,
     ['detect', '--source', '.', '--report-format', 'json', '--report-path', outFile, '--no-banner'],
-    cwd
+    cwd,
+    120000
   );
 
   if (!fs.existsSync(outFile)) {
@@ -350,13 +394,88 @@ function ingestGitleaksReport(reportFile: string) {
 }
 
 export async function runAllSecurityScans() {
-  logger.info('Executing security scans');
-  const [npmAudit, trivy, gitleaks] = await Promise.all([
-    runNpmAudit(),
-    runTrivyScan(),
-    runGitleaksScan(),
-  ]);
-  return [npmAudit, trivy, gitleaks];
+  return runSecurityScansByType('all');
+}
+
+export async function runSecurityScansByType(
+  scanner: 'all' | 'npm-audit' | 'trivy' | 'gitleaks'
+) {
+  logger.info('Executing security scans', { scanner });
+  securityScanInProgress = true;
+  try {
+    if (scanner === 'npm-audit') return [await runNpmAudit()];
+    if (scanner === 'trivy') return [await runTrivyScan()];
+    if (scanner === 'gitleaks') return [await runGitleaksScan()];
+    return await Promise.all([runNpmAudit(), runTrivyScan(), runGitleaksScan()]);
+  } finally {
+    securityScanInProgress = false;
+  }
+}
+
+export async function getSecurityPipelineStageStatus() {
+  const recentScans = await prisma.securityScan.findMany({
+    orderBy: { scanTime: 'desc' },
+    take: 30,
+  });
+
+  const latestByScanner = new Map<string, (typeof recentScans)[number]>();
+  for (const scan of recentScans) {
+    if (!latestByScanner.has(scan.scanner)) {
+      latestByScanner.set(scan.scanner, scan);
+    }
+  }
+
+  const scanners = Array.from(latestByScanner.values()).map((s) => ({
+    id: s.id,
+    scanner: s.scanner,
+    target: s.target,
+    status: s.status,
+    summary: s.summary,
+    scanTime: s.scanTime.toISOString(),
+    criticalCount: s.criticalCount,
+    highCount: s.highCount,
+    mediumCount: s.mediumCount,
+    lowCount: s.lowCount,
+    infoCount: s.infoCount,
+  }));
+
+  const executed = scanners.filter((s) => s.status === 'pass' || s.status === 'fail');
+  const failed = scanners.filter((s) => s.status === 'fail' || s.status === 'error');
+  const lastExecutedAt =
+    scanners.length > 0
+      ? scanners.map((s) => s.scanTime).sort().reverse()[0]
+      : null;
+
+  let status: 'running' | 'pending' | 'success' | 'failed' | 'not_configured' = 'pending';
+  if (securityScanInProgress) {
+    status = 'running';
+  } else if (scanners.length === 0) {
+    status = 'pending';
+  } else if (failed.length > 0) {
+    status = 'failed';
+  } else if (executed.length > 0) {
+    status = 'success';
+  } else {
+    status = 'not_configured';
+  }
+
+  const criticalCount = executed.reduce((sum, s) => sum + s.criticalCount, 0);
+  const highCount = executed.reduce((sum, s) => sum + s.highCount, 0);
+  const mediumCount = executed.reduce((sum, s) => sum + s.mediumCount, 0);
+  const lowCount = executed.reduce((sum, s) => sum + s.lowCount, 0);
+  const totalFindings = criticalCount + highCount + mediumCount + lowCount;
+
+  return {
+    status,
+    lastExecutedAt,
+    scanners,
+    executedCount: executed.length,
+    totalFindings,
+    criticalCount,
+    highCount,
+    mediumCount,
+    lowCount,
+  };
 }
 
 export async function listSecurityScans() {

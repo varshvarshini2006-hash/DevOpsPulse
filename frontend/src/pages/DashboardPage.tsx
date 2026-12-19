@@ -134,11 +134,18 @@ export function DashboardPage({ refreshSignal }: { refreshSignal: number }) {
             </span>
             <Activity className="h-4 w-4 text-emerald-500" />
           </div>
-          <div className="mt-2.5">
+          <div className="mt-2.5 flex items-center gap-2">
             <StatusBadge status={kpis?.productionStatus ?? 'unknown'} />
+            {kpis?.overallUptimePercent !== null && kpis?.overallUptimePercent !== undefined && (
+              <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                {kpis.overallUptimePercent}% uptime
+              </span>
+            )}
           </div>
-          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            Measured via real HTTP health checks
+          <p className="mt-2 truncate text-xs text-slate-500 dark:text-slate-400">
+            {kpis?.lastMonitoringCheckAt
+              ? `Checked ${formatRelativeTime(kpis.lastMonitoringCheckAt)} (${kpis.avgMonitoringLatencyMs ?? '—'} ms)`
+              : 'Measured via real HTTP health checks'}
           </p>
         </div>
         <KpiCard
@@ -152,12 +159,14 @@ export function DashboardPage({ refreshSignal }: { refreshSignal: number }) {
           value={
             kpis?.securityScansExecuted
               ? String(kpis.latestSecurityFindings ?? 0)
-              : 'Not run'
+              : kpis?.securityStatus === 'not_configured'
+                ? 'Not configured'
+                : 'Not run'
           }
           sub={
             kpis?.securityScansExecuted
-              ? `Across ${kpis.securityScansExecuted} executed scanner(s)`
-              : 'Run scan in Security Center'
+              ? `Status: ${kpis.securityStatus ?? 'checked'} • ${formatRelativeTime(kpis.lastSecurityScanAt)}`
+              : 'Run scan in Security Center or Pipeline'
           }
           icon={<ShieldAlert className="h-4 w-4 text-amber-500" />}
         />

@@ -1,145 +1,101 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, ExternalLink, GitBranch, Terminal } from 'lucide-react';
+import {
+  Activity,
+  ArrowRight,
+  ExternalLink,
+  GitBranch,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Terminal,
+} from 'lucide-react';
 import { apiClient } from '../api/client';
 import { EmptyState, ErrorBanner, LoadingSkeleton } from '../components/StateFeedback';
 import { StatusBadge } from '../components/StatusBadge';
-import type { WorkflowJob, WorkflowRunDetailsResponse, WorkflowRunRecord } from '../types/api';
+import { useToast } from '../context/ToastContext';
+import type { PipelineStageRecord, PipelineStatusResponse } from '../types/api';
 import { formatDateTime, formatDuration } from '../utils/format';
 
-const PIPELINE_STAGES = [
-  { key: 'source', label: 'Source', match: ['checkout', 'source', 'git'] },
-  { key: 'code', label: 'Code', match: ['lint', 'format', 'typecheck', 'code'] },
-  { key: 'build', label: 'Build', match: ['build', 'compile', 'package'] },
-  { key: 'test', label: 'Test', match: ['test', 'vitest', 'playwright', 'qa', 'unit'] },
-  { key: 'security', label: 'Security Scan', match: ['security', 'audit', 'trivy', 'gitleaks', 'scan'] },
-  { key: 'release', label: 'Release', match: ['release', 'artifact', 'pages', 'tag'] },
-  { key: 'deploy', label: 'Deploy', match: ['deploy', 'publish'] },
-  { key: 'monitor', label: 'Monitor', match: ['monitor', 'health', 'verify'] },
-];
-
-function resolveStageState(stageKey: string, run: WorkflowRunDetailsResponse['run'] | null, jobs: WorkflowJob[]) {
-  if (!run) {
-    return { status: 'pending', startedAt: null, completedAt: null, durationMs: null, matchedJobs: [] as WorkflowJob[] };
-  }
-
-  if (stageKey === 'source') {
-    return {
-      status: 'success',
-      startedAt: run.startedAt,
-      completedAt: run.startedAt,
-      durationMs: null,
-      matchedJobs: [] as WorkflowJob[],
-    };
-  }
-
-  const stageDef = PIPELINE_STAGES.find((s) => s.key === stageKey)!;
-  const matchedJobs = jobs.filter((job) => {
-    const jobText = `${job.name} ${(job.steps ?? []).map((st) => st.name).join(' ')}`.toLowerCase();
-    return stageDef.match.some((kw) => jobText.includes(kw));
-  });
-
-  if (matchedJobs.length === 0) {
-    return {
-      status: run.status === 'completed' ? 'skipped' : 'pending',
-      startedAt: null,
-      completedAt: null,
-      durationMs: null,
-      matchedJobs,
-    };
-  }
-
-  const hasFailure = matchedJobs.some((j) => j.conclusion === 'failure' || j.conclusion === 'timed_out');
-  const hasRunning = matchedJobs.some((j) => j.status === 'in_progress');
-  const hasQueued = matchedJobs.some((j) => j.status === 'queued');
-  const hasCancelled = matchedJobs.some((j) => j.conclusion === 'cancelled');
-  const allSuccess = matchedJobs.every((j) => j.conclusion === 'success');
-
-  let status = 'pending';
-  if (hasFailure) status = 'failure';
-  else if (hasRunning) status = 'running';
-  else if (hasQueued) status = 'queued';
-  else if (hasCancelled) status = 'cancelled';
-  else if (allSuccess) status = 'success';
-  else status = matchedJobs[0].conclusion || matchedJobs[0].status;
-
-  const starts = matchedJobs.map((j) => j.started_at).filter(Boolean) as string[];
-  const ends = matchedJobs.map((j) => j.completed_at).filter(Boolean) as string[];
-  const startedAt = starts.sort()[0] ?? null;
-  const completedAt = ends.sort().reverse()[0] ?? null;
-  const durationMs =
-    startedAt && completedAt
-      ? Math.max(0, new Date(completedAt).getTime() - new Date(startedAt).getTime())
-      : null;
-
-  return { status, startedAt, completedAt, durationMs, matchedJobs };
-}
-
 export function PipelinePage({ refreshSignal }: { refreshSignal: number }) {
-  const [runs, setRuns] = useState<WorkflowRunRecord[]>([]);
-  const [connected, setConnected] = useState<boolean>(false);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [details, setDetails] = useState<WorkflowRunDetailsResponse | null>(null);
+  const { addToast } = useToast();
+  const [pipeline, setPipeline] = useState<PipelineStatusResponse | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | undefined>(undefined);
   const [selectedStageKey, setSelectedStageKey] = useState<string>('source');
   const [loading, setLoading] = useState<boolean>(true);
-  const [detailsLoading, setDetailsLoading] = useState<boolean>(false);
+  const [scanningSecurity, setScanningSecurity] = useState<boolean>(false);
+  const [probingMonitoring, setProbingMonitoring] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadRuns = useCallback(async () => {
+  const loadPipeline = useCallback(async (runId?: string) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiClient.getWorkflowRuns();
-      setConnected(res.connected);
-      setRuns(res.runs);
-      if (res.runs.length > 0) {
-        setSelectedRunId((prev) => prev || res.runs[0].githubRunId);
+      const res = await apiClient.getPipelineStatus(runId);
+      setPipeline(res);
+      if (!runId && res.selectedRun) {
+        setSelectedRunId(res.selectedRun.githubRunId);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load workflow runs');
+      setError(err instanceof Error ? err.message : 'Failed to load pipeline status');
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadRuns();
-  }, [loadRuns, refreshSignal]);
+    loadPipeline(selectedRunId);
+  }, [loadPipeline, selectedRunId, refreshSignal]);
 
-  useEffect(() => {
-    if (!selectedRunId) return;
-    let active = true;
-    setDetailsLoading(true);
-    apiClient
-      .getWorkflowRunDetails(selectedRunId)
-      .then((res) => {
-        if (active) setDetails(res);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Failed to load run details');
-      })
-      .finally(() => {
-        if (active) setDetailsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [selectedRunId]);
+  const handleRunSecurityScan = async () => {
+    setScanningSecurity(true);
+    setError(null);
+    try {
+      await apiClient.triggerSecurityScan('all');
+      addToast('success', 'Security scans completed. Pipeline status updated.');
+      setSelectedStageKey('security');
+      await loadPipeline(selectedRunId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Security scan execution failed';
+      setError(msg);
+      addToast('error', msg);
+    } finally {
+      setScanningSecurity(false);
+    }
+  };
 
-  const stageStates = useMemo(
-    () =>
-      PIPELINE_STAGES.map((stage) => ({
-        ...stage,
-        ...resolveStageState(stage.key, details?.run ?? null, details?.jobs ?? []),
-      })),
-    [details]
-  );
+  const handleRunHealthCheck = async () => {
+    setProbingMonitoring(true);
+    setError(null);
+    try {
+      await apiClient.triggerMonitoringCheck();
+      addToast('success', 'HTTP health checks completed. Monitoring stage updated.');
+      setSelectedStageKey('monitor');
+      await loadPipeline(selectedRunId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Health check failed';
+      setError(msg);
+      addToast('error', msg);
+    } finally {
+      setProbingMonitoring(false);
+    }
+  };
 
-  const activeStage = stageStates.find((s) => s.key === selectedStageKey) ?? stageStates[0];
-
-  if (loading && runs.length === 0) {
+  if (loading && !pipeline) {
     return <LoadingSkeleton cards={4} />;
   }
+
+  const stages: PipelineStageRecord[] = (pipeline?.stages ?? []).map((s) => {
+    if (s.key === 'security' && scanningSecurity) {
+      return { ...s, status: 'running' };
+    }
+    if (s.key === 'monitor' && probingMonitoring) {
+      return { ...s, status: 'running' };
+    }
+    return s;
+  });
+
+  const activeStage = stages.find((s) => s.key === selectedStageKey) ?? stages[0] ?? null;
 
   return (
     <div className="space-y-6">
@@ -149,179 +105,311 @@ export function PipelinePage({ refreshSignal }: { refreshSignal: number }) {
             Live Pipeline Visualization
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Real GitHub Actions workflow runs mapped across Source → Code → Build → Test → Security Scan → Release → Deploy → Monitor.
+            Unified 8-stage pipeline combining GitHub Actions runs with real Security Scan and HTTP Monitoring execution records.
           </p>
         </div>
 
-        {runs.length > 0 && (
-          <div className="flex items-center gap-2">
-            <label htmlFor="run-selector" className="text-xs font-medium text-slate-500">
-              Workflow Run:
-            </label>
-            <select
-              id="run-selector"
-              value={selectedRunId || ''}
-              onChange={(e) => setSelectedRunId(e.target.value)}
-              className="max-w-xs rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-            >
-              {runs.map((r) => (
-                <option key={r.githubRunId} value={r.githubRunId}>
-                  #{r.runNumber ?? r.githubRunId} • {r.name} ({r.conclusion || r.status})
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-      </div>
-
-      {error && <ErrorBanner message={error} onRetry={loadRuns} />}
-
-      {!connected ? (
-        <EmptyState
-          title="No GitHub repository connected"
-          description="Connect a GitHub repository in Settings to visualize live workflow runs, jobs, durations, and logs."
-          action={
-            <Link
-              to="/settings"
-              className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-500"
-            >
-              Configure GitHub Integration
-            </Link>
-          }
-        />
-      ) : runs.length === 0 ? (
-        <EmptyState
-          title="No workflow runs available"
-          description="This repository has no recorded GitHub Actions runs yet."
-        />
-      ) : (
-        <>
-          {/* Selected Run Header */}
-          {details && (
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/70">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <span className="text-base font-semibold text-slate-900 dark:text-white">
-                    {details.run.name} #{details.run.runNumber}
-                  </span>
-                  <StatusBadge status={details.run.status} conclusion={details.run.conclusion} />
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="inline-flex items-center gap-1 font-mono">
-                    <GitBranch className="h-3.5 w-3.5" />
-                    {details.run.branch}
-                  </span>
-                  <span className="font-mono">{details.run.commitSha.slice(0, 7)}</span>
-                  <span>Actor: {details.run.actor || '—'}</span>
-                  <span>Duration: {formatDuration(details.run.durationMs)}</span>
-                </div>
-              </div>
-              <a
-                href={details.run.htmlUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+        <div className="flex flex-wrap items-center gap-2">
+          {pipeline && pipeline.runs.length > 0 && (
+            <div className="flex items-center gap-2">
+              <label htmlFor="run-selector" className="text-xs font-medium text-slate-500">
+                Workflow Run:
+              </label>
+              <select
+                id="run-selector"
+                value={selectedRunId || ''}
+                onChange={(e) => setSelectedRunId(e.target.value)}
+                className="max-w-xs rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
               >
-                Open GitHub Run Logs
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
+                {pipeline.runs.map((r) => (
+                  <option key={r.githubRunId} value={r.githubRunId}>
+                    #{r.runNumber ?? r.githubRunId} • {r.name} ({r.conclusion || r.status})
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 
-          {/* 8-Stage Interactive Pipeline Track */}
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
-            {stageStates.map((stage, idx) => (
-              <button
-                key={stage.key}
-                type="button"
-                onClick={() => setSelectedStageKey(stage.key)}
-                className={`relative flex flex-col justify-between rounded-xl border p-3.5 text-left transition-all ${
-                  selectedStageKey === stage.key
-                    ? 'border-sky-500 bg-sky-500/10 ring-1 ring-sky-500/40'
-                    : 'border-slate-200 bg-white/90 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="font-mono text-[11px] text-slate-500">0{idx + 1}</span>
-                  {idx < stageStates.length - 1 && (
-                    <ArrowRight className="hidden h-3 w-3 text-slate-400 xl:block" />
-                  )}
-                </div>
-                <div className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
-                  {stage.label}
-                </div>
-                <div className="mt-2.5">
-                  <StatusBadge status={stage.status} />
-                </div>
-              </button>
-            ))}
+          <button
+            type="button"
+            onClick={handleRunSecurityScan}
+            disabled={scanningSecurity}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-sky-500" />
+            {scanningSecurity ? 'Scanning...' : 'Run Security Scan'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRunHealthCheck}
+            disabled={probingMonitoring}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Activity className="h-3.5 w-3.5 text-emerald-500" />
+            {probingMonitoring ? 'Probing...' : 'Run Health Check'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => loadPipeline(selectedRunId)}
+            disabled={loading}
+            aria-label="Refresh pipeline"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {error && <ErrorBanner message={error} onRetry={() => loadPipeline(selectedRunId)} />}
+      {pipeline?.warning && <ErrorBanner message={`GitHub sync notice: ${pipeline.warning}`} />}
+
+      {!pipeline?.connected && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
+          <span>
+            No GitHub repository is connected yet — GitHub CI stages show <strong>Not Configured</strong> while Security Scan and Monitor still execute against this project&apos;s real backend.
+          </span>
+          <Link
+            to="/settings"
+            className="rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-500"
+          >
+            Connect GitHub Repo
+          </Link>
+        </div>
+      )}
+
+      {/* Selected Run Header */}
+      {pipeline?.selectedRun && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white/90 p-4 dark:border-slate-800 dark:bg-slate-900/70">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-base font-semibold text-slate-900 dark:text-white">
+                {pipeline.selectedRun.name} #{pipeline.selectedRun.runNumber}
+              </span>
+              <StatusBadge
+                status={pipeline.selectedRun.status}
+                conclusion={pipeline.selectedRun.conclusion}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1 font-mono">
+                <GitBranch className="h-3.5 w-3.5" />
+                {pipeline.selectedRun.branch}
+              </span>
+              <span className="font-mono">{pipeline.selectedRun.commitSha.slice(0, 7)}</span>
+              <span>Actor: {pipeline.selectedRun.actor || '—'}</span>
+              <span>Duration: {formatDuration(pipeline.selectedRun.durationMs)}</span>
+            </div>
           </div>
+          <a
+            href={pipeline.selectedRun.htmlUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            Open GitHub Run Logs
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </div>
+      )}
 
-          {/* Stage Inspection Panel */}
-          <section className="rounded-xl border border-slate-200 bg-white/90 p-5 dark:border-slate-800 dark:bg-slate-900/70">
-            {detailsLoading ? (
-              <LoadingSkeleton cards={2} />
-            ) : (
+      {/* 8-Stage Interactive Pipeline Track */}
+      {stages.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
+          {stages.map((stage, idx) => (
+            <button
+              key={stage.key}
+              type="button"
+              onClick={() => setSelectedStageKey(stage.key)}
+              className={`relative flex flex-col justify-between rounded-xl border p-3.5 text-left transition-all ${
+                selectedStageKey === stage.key
+                  ? 'border-sky-500 bg-sky-500/10 ring-1 ring-sky-500/40'
+                  : 'border-slate-200 bg-white/90 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-mono text-[11px] text-slate-500">0{idx + 1}</span>
+                {idx < stages.length - 1 && (
+                  <ArrowRight className="hidden h-3 w-3 text-slate-400 xl:block" />
+                )}
+              </div>
+              <div className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
+                {stage.label}
+              </div>
+              <div className="mt-2.5">
+                <StatusBadge status={stage.status} />
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Stage Inspection Panel */}
+      {activeStage && (
+        <section className="rounded-xl border border-slate-200 bg-white/90 p-5 dark:border-slate-800 dark:bg-slate-900/70">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                  Stage: {activeStage.label}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Started: {formatDateTime(activeStage.startedAt)} • Completed:{' '}
+                  {formatDateTime(activeStage.completedAt)} •{' '}
+                  {activeStage.key === 'monitor'
+                    ? `Avg Latency: ${formatDuration(activeStage.durationMs)}`
+                    : `Duration: ${formatDuration(activeStage.durationMs)}`}
+                </p>
+              </div>
+              <StatusBadge status={activeStage.status} />
+            </div>
+
+            {activeStage.errorMessage && (
+              <div
+                role="alert"
+                className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-700 dark:text-rose-300"
+              >
+                <strong>Failure Details:</strong> {activeStage.errorMessage}
+              </div>
+            )}
+
+            {/* Security Scan Stage Details */}
+            {activeStage.key === 'security' && activeStage.securityDetails && (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
-                  <div>
-                    <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-                      Stage: {activeStage.label}
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Started: {formatDateTime(activeStage.startedAt)} • Completed:{' '}
-                      {formatDateTime(activeStage.completedAt)} • Duration:{' '}
-                      {formatDuration(activeStage.durationMs)}
-                    </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Real scanner execution records persisted in SQLite ({activeStage.securityDetails.executedCount} executed scanner(s), {activeStage.securityDetails.totalFindings} total findings).
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleRunSecurityScan}
+                      disabled={scanningSecurity}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {scanningSecurity ? 'Running Scans...' : 'Run Security Scan'}
+                    </button>
+                    <Link
+                      to="/security"
+                      className="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                    >
+                      Open Security Center →
+                    </Link>
                   </div>
-                  <StatusBadge status={activeStage.status} />
                 </div>
 
-                {activeStage.matchedJobs.length === 0 ? (
-                  <p className="text-sm text-slate-600 dark:text-slate-400">
-                    {activeStage.key === 'source'
-                      ? `Triggered by commit ${details?.run.commitSha.slice(0, 7) ?? ''} on branch ${details?.run.branch ?? ''}: "${details?.run.commitMessage ?? 'No commit message'}".`
-                      : 'No separate GitHub Actions job matched this stage keyword in the selected run. Inspect all jobs below.'}
-                  </p>
+                {activeStage.securityDetails.scanners.length === 0 ? (
+                  <EmptyState
+                    title="Security scan has not been executed yet"
+                    description="Click 'Run Security Scan' above to execute npm audit and check Trivy/Gitleaks availability."
+                  />
                 ) : (
-                  <div className="space-y-3">
-                    {activeStage.matchedJobs.map((job) => (
+                  <div className="grid gap-3 md:grid-cols-3">
+                    {activeStage.securityDetails.scanners.map((sc) => (
                       <div
-                        key={job.id}
-                        className="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/70"
+                        key={sc.id}
+                        className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/70"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <Terminal className="h-4 w-4 text-sky-500" />
-                            <span className="font-semibold text-slate-900 dark:text-white">
-                              {job.name}
-                            </span>
-                            <StatusBadge status={job.status} conclusion={job.conclusion} />
-                          </div>
-                          <a
-                            href={job.html_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
-                          >
-                            View Job Logs <ExternalLink className="h-3 w-3" />
-                          </a>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-xs font-bold uppercase text-slate-900 dark:text-white">
+                            {sc.scanner}
+                          </span>
+                          <StatusBadge status={sc.status} />
                         </div>
+                        <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+                          {sc.summary}
+                        </p>
+                        <div className="mt-2 flex items-center justify-between font-mono text-[11px] text-slate-500">
+                          <span>{formatDateTime(sc.scanTime)}</span>
+                          {(sc.status === 'pass' || sc.status === 'fail') && (
+                            <span>
+                              C:{sc.criticalCount} H:{sc.highCount} M:{sc.mediumCount} L:{sc.lowCount}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
-                        {job.steps && job.steps.length > 0 && (
-                          <ul className="mt-3 space-y-1.5 border-t border-slate-200 pt-3 font-mono text-xs dark:border-slate-800">
-                            {job.steps.map((step) => (
-                              <li
-                                key={step.number}
-                                className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300"
-                              >
-                                <span className="truncate">
-                                  {step.number}. {step.name}
-                                </span>
-                                <StatusBadge status={step.status} conclusion={step.conclusion} />
-                              </li>
-                            ))}
-                          </ul>
+            {/* Monitoring Stage Details */}
+            {activeStage.key === 'monitor' && activeStage.monitoringDetails && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Real HTTP health probes ({activeStage.monitoringDetails.healthyTargets}/{activeStage.monitoringDetails.totalTargets} healthy • Uptime:{' '}
+                    {activeStage.monitoringDetails.overallUptimePercent !== null
+                      ? `${activeStage.monitoringDetails.overallUptimePercent}%`
+                      : '—'}
+                    ).
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleRunHealthCheck}
+                      disabled={probingMonitoring}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {probingMonitoring ? 'Probing Targets...' : 'Run Health Check'}
+                    </button>
+                    <Link
+                      to="/monitoring"
+                      className="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                    >
+                      Open Monitoring →
+                    </Link>
+                  </div>
+                </div>
+
+                {activeStage.monitoringDetails.targets.length === 0 ? (
+                  <EmptyState
+                    title="No monitoring targets configured"
+                    description="Configure an HTTP endpoint in the Monitoring page to track uptime and latency."
+                  />
+                ) : (
+                  <div className="grid gap-3 md:grid-cols-2">
+                    {activeStage.monitoringDetails.targets.map((target) => (
+                      <div
+                        key={target.id}
+                        className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/70"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                            {target.name}
+                          </span>
+                          <StatusBadge
+                            status={
+                              target.latestCheck
+                                ? target.latestCheck.success
+                                  ? 'healthy'
+                                  : 'failed'
+                                : 'pending'
+                            }
+                          />
+                        </div>
+                        <div className="mt-1 truncate font-mono text-[11px] text-slate-500">
+                          {target.url}
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                          <span>HTTP: {target.latestCheck?.httpStatus ?? '—'}</span>
+                          <span>
+                            Latency:{' '}
+                            {target.latestCheck ? `${target.latestCheck.responseTimeMs} ms` : '—'}
+                          </span>
+                          <span>
+                            Uptime: {target.uptimePercent !== null ? `${target.uptimePercent}%` : '—'}
+                          </span>
+                        </div>
+                        {target.latestCheck && (
+                          <div className="mt-1.5 text-[11px] text-slate-500">
+                            Last checked: {formatDateTime(target.latestCheck.checkedAt)}
+                          </div>
                         )}
                       </div>
                     ))}
@@ -329,8 +417,65 @@ export function PipelinePage({ refreshSignal }: { refreshSignal: number }) {
                 )}
               </div>
             )}
-          </section>
-        </>
+
+            {/* GitHub Actions Matched Jobs (for CI stages & optional CI security/monitor jobs) */}
+            {activeStage.matchedJobs.length > 0 ? (
+              <div className="space-y-3">
+                {activeStage.matchedJobs.map((job) => (
+                  <div
+                    key={job.id}
+                    className="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/70"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Terminal className="h-4 w-4 text-sky-500" />
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {job.name}
+                        </span>
+                        <StatusBadge status={job.status} conclusion={job.conclusion} />
+                      </div>
+                      <a
+                        href={job.html_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                      >
+                        View Job Logs <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+
+                    {job.steps && job.steps.length > 0 && (
+                      <ul className="mt-3 space-y-1.5 border-t border-slate-200 pt-3 font-mono text-xs dark:border-slate-800">
+                        {job.steps.map((step) => (
+                          <li
+                            key={step.number}
+                            className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300"
+                          >
+                            <span className="truncate">
+                              {step.number}. {step.name}
+                            </span>
+                            <StatusBadge status={step.status} conclusion={step.conclusion} />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              activeStage.key !== 'security' &&
+              activeStage.key !== 'monitor' && (
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  {activeStage.key === 'source' && pipeline?.selectedRun
+                    ? `Triggered by commit ${pipeline.selectedRun.commitSha.slice(0, 7)} on branch ${pipeline.selectedRun.branch}: "${pipeline.selectedRun.commitMessage ?? 'No commit message'}".`
+                    : !pipeline?.connected
+                      ? 'Connect a GitHub repository in GitHub & Settings to map live workflow jobs to this stage.'
+                      : 'No separate GitHub Actions job matched this stage keyword in the selected run.'}
+                </p>
+              )
+            )}
+          </div>
+        </section>
       )}
     </div>
   );

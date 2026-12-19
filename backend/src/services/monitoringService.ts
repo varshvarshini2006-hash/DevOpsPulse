@@ -3,27 +3,46 @@ import { prisma } from '../database/client.js';
 import { logger } from '../utils/logger.js';
 
 let schedulerHandle: NodeJS.Timeout | null = null;
+let monitoringCheckInProgress = false;
+let seedInFlight: Promise<void> | null = null;
+
+export function isMonitoringCheckRunning(): boolean {
+  return monitoringCheckInProgress;
+}
+
+const DEFAULT_MONITORING_TARGETS = [
+  {
+    name: 'Backend API Health',
+    url: env.MONITOR_BACKEND_URL,
+    type: 'backend',
+    enabled: true,
+  },
+  {
+    name: 'Frontend Application',
+    url: env.MONITOR_FRONTEND_URL,
+    type: 'frontend',
+    enabled: true,
+  },
+];
 
 export async function ensureDefaultTargets() {
-  const count = await prisma.monitoringTarget.count();
-  if (count === 0) {
-    await prisma.monitoringTarget.createMany({
-      data: [
-        {
-          name: 'Backend API Health',
-          url: env.MONITOR_BACKEND_URL,
-          type: 'backend',
-          enabled: true,
-        },
-        {
-          name: 'Frontend Application',
-          url: env.MONITOR_FRONTEND_URL,
-          type: 'frontend',
-          enabled: true,
-        },
-      ],
+  if (!seedInFlight) {
+    seedInFlight = (async () => {
+      const count = await prisma.monitoringTarget.count();
+      if (count === 0) {
+        for (const target of DEFAULT_MONITORING_TARGETS) {
+          await prisma.monitoringTarget.upsert({
+            where: { name: target.name },
+            update: {},
+            create: target,
+          });
+        }
+      }
+    })().finally(() => {
+      seedInFlight = null;
     });
   }
+  return seedInFlight;
 }
 
 export async function checkSingleTarget(target: {
@@ -78,8 +97,93 @@ export async function runAllMonitoringChecks() {
     orderBy: { id: 'asc' },
   });
 
-  const checks = await Promise.all(targets.map((t) => checkSingleTarget(t)));
-  return checks;
+  monitoringCheckInProgress = true;
+  try {
+    const checks = await Promise.all(targets.map((t) => checkSingleTarget(t)));
+    return checks;
+  } finally {
+    monitoringCheckInProgress = false;
+  }
+}
+
+export async function getPipelineMonitoringStageStatus(
+  preloadedStatus?: Awaited<ReturnType<typeof getMonitoringStatus>>
+) {
+  const statusData = preloadedStatus ?? (await getMonitoringStatus());
+  const enabledTargets = statusData.targets.filter((t) => t.target.enabled);
+
+  let status: 'running' | 'pending' | 'success' | 'failed' | 'not_configured' = 'pending';
+
+  if (monitoringCheckInProgress) {
+    status = 'running';
+  } else if (enabledTargets.length === 0) {
+    status = 'not_configured';
+  } else {
+    const withChecks = enabledTargets.filter((t) => t.latestCheck !== null);
+    if (withChecks.length === 0) {
+      status = 'pending';
+    } else if (withChecks.some((t) => !t.latestCheck!.success)) {
+      status = 'failed';
+    } else if (withChecks.length < enabledTargets.length) {
+      status = 'pending';
+    } else {
+      status = 'success';
+    }
+  }
+
+  const checkTimes = enabledTargets
+    .map((t) => t.latestCheck?.checkedAt)
+    .filter((d): d is Date => Boolean(d))
+    .map((d) => d.toISOString())
+    .sort()
+    .reverse();
+
+  const healthyTargets = enabledTargets.filter((t) => t.latestCheck?.success).length;
+  const failedTargets = enabledTargets.filter((t) => t.latestCheck && !t.latestCheck.success).length;
+  const latencies = enabledTargets
+    .map((t) => t.latestCheck?.responseTimeMs)
+    .filter((ms): ms is number => typeof ms === 'number');
+  const avgLatencyMs =
+    latencies.length > 0
+      ? Math.round(latencies.reduce((sum, ms) => sum + ms, 0) / latencies.length)
+      : null;
+
+  const uptimes = enabledTargets
+    .map((t) => t.uptimePercent)
+    .filter((u): u is number => typeof u === 'number');
+  const overallUptimePercent =
+    uptimes.length > 0
+      ? Number((uptimes.reduce((sum, u) => sum + u, 0) / uptimes.length).toFixed(2))
+      : null;
+
+  return {
+    status,
+    lastCheckedAt: checkTimes[0] ?? null,
+    totalTargets: enabledTargets.length,
+    healthyTargets,
+    failedTargets,
+    avgLatencyMs,
+    overallUptimePercent,
+    intervalMs: statusData.intervalMs,
+    targets: enabledTargets.map((t) => ({
+      id: t.target.id,
+      name: t.target.name,
+      url: t.target.url,
+      type: t.target.type,
+      uptimePercent: t.uptimePercent,
+      avgResponseTimeMs: t.avgResponseTimeMs,
+      totalChecks: t.totalChecks,
+      latestCheck: t.latestCheck
+        ? {
+            httpStatus: t.latestCheck.httpStatus,
+            responseTimeMs: t.latestCheck.responseTimeMs,
+            success: t.latestCheck.success,
+            errorDetails: t.latestCheck.errorDetails,
+            checkedAt: t.latestCheck.checkedAt.toISOString(),
+          }
+        : null,
+    })),
+  };
 }
 
 export async function getMonitoringStatus() {
@@ -181,14 +285,14 @@ export function startMonitoringScheduler() {
     intervalMs: env.MONITOR_INTERVAL_MS,
   });
 
-  // Perform an initial check shortly after startup
+  // Perform an initial check shortly after startup once frontend/backend are listening
   setTimeout(() => {
     runAllMonitoringChecks().catch((err) => {
       logger.warn('Initial monitoring check failed', {
         error: err instanceof Error ? err.message : String(err),
       });
     });
-  }, 1500);
+  }, 4000);
 
   schedulerHandle = setInterval(() => {
     runAllMonitoringChecks().catch((err) => {

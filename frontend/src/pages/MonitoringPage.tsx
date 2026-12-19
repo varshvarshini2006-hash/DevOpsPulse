@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Activity, Info, Play, Plus } from 'lucide-react';
+import { Activity, Info, Play, Plus, RefreshCw } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { EmptyState, ErrorBanner, LoadingSkeleton } from '../components/StateFeedback';
 import { StatusBadge } from '../components/StatusBadge';
@@ -104,15 +104,27 @@ export function MonitoringPage({ refreshSignal }: { refreshSignal: number }) {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleRunCheck}
-          disabled={checking}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-        >
-          <Play className="h-3.5 w-3.5" />
-          {checking ? 'Probing Targets...' : 'Run Health Check Now'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleRunCheck}
+            disabled={checking}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+          >
+            <Play className="h-3.5 w-3.5" />
+            {checking ? 'Probing Targets...' : 'Run Health Check Now'}
+          </button>
+          <button
+            type="button"
+            onClick={loadMonitoring}
+            disabled={loading}
+            aria-label="Refresh monitoring status"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {error && <ErrorBanner message={error} onRetry={loadMonitoring} />}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Download, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Download, Play, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { EmptyState, ErrorBanner, LoadingSkeleton } from '../components/StateFeedback';
 import { StatusBadge } from '../components/StatusBadge';
@@ -106,6 +106,16 @@ export function SecurityPage({ refreshSignal }: { refreshSignal: number }) {
           >
             {running === 'gitleaks' ? 'Running...' : 'Gitleaks'}
           </button>
+          <button
+            type="button"
+            onClick={loadScans}
+            disabled={loading}
+            aria-label="Refresh security scans"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
         </div>
       </div>
 
@@ -146,11 +156,13 @@ export function SecurityPage({ refreshSignal }: { refreshSignal: number }) {
                   </p>
                   <div className="mt-2 flex items-center justify-between font-mono text-[11px] text-slate-500">
                     <span>{formatDateTime(scan.scanTime)}</span>
-                    {scan.status !== 'not_executed' && scan.status !== 'error' && (
-                      <span>
-                        C:{scan.criticalCount} H:{scan.highCount} M:{scan.mediumCount} L:{scan.lowCount}
-                      </span>
-                    )}
+                    {scan.status !== 'not_executed' &&
+                      scan.status !== 'not_configured' &&
+                      scan.status !== 'error' && (
+                        <span>
+                          C:{scan.criticalCount} H:{scan.highCount} M:{scan.mediumCount} L:{scan.lowCount}
+                        </span>
+                      )}
                   </div>
                 </button>
               ))}
@@ -193,9 +205,13 @@ export function SecurityPage({ refreshSignal }: { refreshSignal: number }) {
                   {selectedScan.summary}
                 </div>
 
-                {selectedScan.status === 'not_executed' ? (
+                {selectedScan.status === 'not_executed' || selectedScan.status === 'not_configured' ? (
                   <EmptyState
-                    title="Scanner Not Executed in This Environment"
+                    title={
+                      selectedScan.status === 'not_configured'
+                        ? 'Scanner Not Configured on Host'
+                        : 'Scanner Not Executed in This Environment'
+                    }
                     description={selectedScan.summary}
                   />
                 ) : (selectedScan.findings ?? []).length === 0 ? (

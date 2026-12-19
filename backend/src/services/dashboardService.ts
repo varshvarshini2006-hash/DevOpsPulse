@@ -4,7 +4,8 @@ import {
   fetchWorkflowRuns,
   getActiveRepository,
 } from './githubService.js';
-import { getMonitoringStatus } from './monitoringService.js';
+import { getMonitoringStatus, getPipelineMonitoringStageStatus } from './monitoringService.js';
+import { getSecurityPipelineStageStatus } from './securityService.js';
 
 export async function getDashboardData(days = 30) {
   const activeRepo = await getActiveRepository();
@@ -127,7 +128,11 @@ export async function getDashboardData(days = 30) {
         )
       : null;
 
-  const monitoring = await getMonitoringStatus();
+  const [monitoring, securityStage] = await Promise.all([
+    getMonitoringStatus(),
+    getSecurityPipelineStageStatus(),
+  ]);
+  const monitoringStage = await getPipelineMonitoringStageStatus(monitoring);
   const latestDeployment = deployments[0] ?? null;
 
   // Determine real production status from latest frontend/production check or latest deployment
@@ -165,6 +170,12 @@ export async function getDashboardData(days = 30) {
       avgWorkflowDurationMs: avgDurationMs,
       latestSecurityFindings: totalSecurityFindings,
       securityScansExecuted: executedScans.length,
+      securityStatus: securityStage.status,
+      lastSecurityScanAt: securityStage.lastExecutedAt,
+      monitoringStatus: monitoringStage.status,
+      overallUptimePercent: monitoringStage.overallUptimePercent,
+      avgMonitoringLatencyMs: monitoringStage.avgLatencyMs,
+      lastMonitoringCheckAt: monitoringStage.lastCheckedAt,
     },
     workflowChart: chartSeries,
     recentActivity: runs.slice(0, 12),
